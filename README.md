@@ -61,6 +61,12 @@ This comprehensive server uses the Model Context Protocol (MCP) and the `fastmcp
 - **File Operations:** Upload (`uploadFileToDrive`), move (`moveFile`), copy (`copyFile`), rename (`renameFile`), delete (`deleteFile`)
 - **Document Creation:** Create new docs (`createDocument`) or from templates (`createFromTemplate`)
 
+### 🆕 Gmail Search
+
+- **Search Gmail:** Find messages using `searchGmail` with standard Gmail query syntax
+- **List Attachments:** Inspect message attachments with `listGmailAttachments`
+- **Download Attachments:** Save attachments locally with `downloadGmailAttachment`
+
 ### Integration
 
 - **Google Authentication:** Secure OAuth 2.0 authentication with full Drive, Docs, and Sheets access
@@ -98,6 +104,7 @@ This server needs permission to talk to Google APIs on your behalf. You'll creat
     - Search for "**Google Docs API**" and click on it. Then click the "**ENABLE**" button.
     - Search for "**Google Sheets API**" and click on it. Then click the "**ENABLE**" button.
     - Search for "**Google Drive API**" and click on it. Then click the "**ENABLE**" button (this is often needed for finding files or permissions).
+    - Search for "**Gmail API**" and click on it. Then click the "**ENABLE**" button.
 4.  **Configure OAuth Consent Screen:** This screen tells users (usually just you) what your app wants permission for.
     - On the left menu, click "APIs & Services" -> "**OAuth consent screen**".
     - Choose User Type: Select "**External**" and click "CREATE".
@@ -110,6 +117,7 @@ This server needs permission to talk to Google APIs on your behalf. You'll creat
       - `https://www.googleapis.com/auth/documents` (Allows reading/writing docs)
       - `https://www.googleapis.com/auth/spreadsheets` (Allows reading/writing spreadsheets)
       - `https://www.googleapis.com/auth/drive.file` (Allows access to specific files opened/created by the app)
+      - `https://www.googleapis.com/auth/gmail.readonly` (Allows searching Gmail)
       - Click "**UPDATE**".
     - Click "**SAVE AND CONTINUE**".
     - **Test Users:** Click "**ADD USERS**". Enter the same Google email address you are logged in with. Click "**ADD**". This allows _you_ to use the app while it's in "testing" mode.

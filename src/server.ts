@@ -1,7 +1,9 @@
 // src/server.ts
 import { FastMCP, UserError } from 'fastmcp';
 import { z } from 'zod';
-import { google, docs_v1, drive_v3, sheets_v4 } from 'googleapis';
+import { google, docs_v1, drive_v3, sheets_v4, gmail_v1 } from 'googleapis';
+import * as fs from 'fs/promises';
+import * as path from 'path';
 import { authorize } from './auth.js';
 import { OAuth2Client } from 'google-auth-library';
 
@@ -26,10 +28,11 @@ let authClient: OAuth2Client | null = null;
 let googleDocs: docs_v1.Docs | null = null;
 let googleDrive: drive_v3.Drive | null = null;
 let googleSheets: sheets_v4.Sheets | null = null;
+let googleGmail: gmail_v1.Gmail | null = null;
 
 // --- Initialization ---
 async function initializeGoogleClient() {
-if (googleDocs && googleDrive && googleSheets) return { authClient, googleDocs, googleDrive, googleSheets };
+if (googleDocs && googleDrive && googleSheets && googleGmail) return { authClient, googleDocs, googleDrive, googleSheets, googleGmail };
 if (!authClient) { // Check authClient instead of googleDocs to allow re-attempt
 try {
 console.error("Attempting to authorize Google API client...");
@@ -38,6 +41,7 @@ authClient = client; // Assign client here
 googleDocs = google.docs({ version: 'v1', auth: authClient });
 googleDrive = google.drive({ version: 'v3', auth: authClient });
 googleSheets = google.sheets({ version: 'v4', auth: authClient });
+googleGmail = google.gmail({ version: 'v1', auth: authClient });
 console.error("Google API client authorized successfully.");
 } catch (error) {
 console.error("FATAL: Failed to initialize Google API client:", error);
@@ -45,6 +49,7 @@ authClient = null; // Reset on failure
 googleDocs = null;
 googleDrive = null;
 googleSheets = null;
+googleGmail = null;
 // Decide if server should exit or just fail tools
 throw new Error("Google client initialization failed. Cannot start server tools.");
 }
@@ -59,12 +64,15 @@ googleDrive = google.drive({ version: 'v3', auth: authClient });
 if (authClient && !googleSheets) {
 googleSheets = google.sheets({ version: 'v4', auth: authClient });
 }
-
-if (!googleDocs || !googleDrive || !googleSheets) {
-throw new Error("Google Docs, Drive, and Sheets clients could not be initialized.");
+if (authClient && !googleGmail) {
+googleGmail = google.gmail({ version: 'v1', auth: authClient });
 }
 
-return { authClient, googleDocs, googleDrive, googleSheets };
+if (!googleDocs || !googleDrive || !googleSheets || !googleGmail) {
+throw new Error("Google Docs, Drive, Sheets, and Gmail clients could not be initialized.");
+}
+
+return { authClient, googleDocs, googleDrive, googleSheets, googleGmail };
 }
 
 // Set up process-level unhandled error/rejection handlers to prevent crashes
@@ -109,6 +117,15 @@ if (!sheets) {
 throw new UserError("Google Sheets client is not initialized. Authentication might have failed during startup or lost connection.");
 }
 return sheets;
+}
+
+// --- Helper to get Gmail client within tools ---
+async function getGmailClient() {
+const { googleGmail: gmail } = await initializeGoogleClient();
+if (!gmail) {
+throw new UserError("Gmail client is not initialized. Authentication might have failed during startup or lost connection.");
+}
+return gmail;
 }
 
 // === HELPER FUNCTIONS ===
@@ -269,6 +286,59 @@ function convertTableToMarkdown(table: any): string {
     });
 
     return markdown + '\n';
+}
+
+function getGmailHeaderValue(
+headers: gmail_v1.Schema$MessagePartHeader[] | null | undefined,
+name: string
+): string | undefined {
+if (!headers) return undefined;
+const target = name.toLowerCase();
+const header = headers.find((item) => item.name?.toLowerCase() === target);
+return header?.value || undefined;
+}
+
+type GmailAttachmentInfo = {
+  attachmentId: string;
+  filename: string;
+  mimeType: string;
+  size: number;
+  partId?: string | null;
+};
+
+function collectGmailAttachments(
+  part: gmail_v1.Schema$MessagePart | null | undefined,
+  results: GmailAttachmentInfo[]
+): void {
+  if (!part) return;
+
+  const attachmentId = part.body?.attachmentId;
+  if (attachmentId) {
+    const filename = part.filename?.trim() || '';
+    results.push({
+      attachmentId,
+      filename,
+      mimeType: part.mimeType || 'application/octet-stream',
+      size: part.body?.size || 0,
+      partId: part.partId,
+    });
+  }
+
+  if (part.parts) {
+    part.parts.forEach((child) => collectGmailAttachments(child, results));
+  }
+}
+
+function decodeGmailBase64(data: string): Buffer {
+  const normalized = data.replace(/-/g, '+').replace(/_/g, '/');
+  const padding = normalized.length % 4;
+  const padded = padding === 0 ? normalized : normalized + '='.repeat(4 - padding);
+  return Buffer.from(padded, 'base64');
+}
+
+function sanitizeFilename(name: string): string {
+  const cleaned = name.replace(/[\\/\0<>:"|?*\x00-\x1F]/g, '_').trim();
+  return cleaned || 'attachment';
 }
 
 // === TOOL DEFINITIONS ===
@@ -2182,6 +2252,222 @@ try {
   if (error.code === 403) throw new UserError("Permission denied. Make sure you have read access to the template and write access to the destination folder.");
   throw new UserError(`Failed to create document from template: ${error.message || 'Unknown error'}`);
 }
+}
+});
+
+// === GMAIL TOOLS ===
+
+server.addTool({
+name: 'searchGmail',
+description: 'Searches Gmail messages using the standard Gmail search query syntax.',
+parameters: z.object({
+  query: z.string().min(1).describe('Gmail search query (e.g., "from:someone subject:invoice has:attachment").'),
+  maxResults: z.number().int().min(1).max(100).optional().default(10).describe('Maximum number of messages to return (1-100).'),
+  includeSpamTrash: z.boolean().optional().default(false).describe('Whether to include spam and trash in results.'),
+}),
+execute: async (args, { log }) => {
+  const gmail = await getGmailClient();
+  log.info(`Searching Gmail. Query: "${args.query}", Max: ${args.maxResults}`);
+
+  try {
+    const listResponse = await gmail.users.messages.list({
+      userId: 'me',
+      q: args.query,
+      maxResults: args.maxResults,
+      includeSpamTrash: args.includeSpamTrash,
+    });
+
+    const messages = listResponse.data.messages || [];
+    if (messages.length === 0) {
+      return `No Gmail messages found for query "${args.query}".`;
+    }
+
+    const failures: string[] = [];
+    const details = await Promise.all(
+      messages.map(async (message) => {
+        if (!message.id) return null;
+        try {
+          const messageResponse = await gmail.users.messages.get({
+            userId: 'me',
+            id: message.id,
+            format: 'metadata',
+            metadataHeaders: ['Subject', 'From', 'To', 'Date'],
+          });
+
+          const data = messageResponse.data;
+          const headers = data.payload?.headers || [];
+
+          return {
+            id: data.id,
+            threadId: data.threadId,
+            subject: getGmailHeaderValue(headers, 'Subject') || '(no subject)',
+            from: getGmailHeaderValue(headers, 'From') || 'Unknown',
+            to: getGmailHeaderValue(headers, 'To') || 'Unknown',
+            date: getGmailHeaderValue(headers, 'Date') || 'Unknown',
+            snippet: data.snippet || '',
+          };
+        } catch (error: any) {
+          failures.push(message.id);
+          log.warn(`Failed to fetch Gmail message ${message.id}: ${error.message || error}`);
+          return null;
+        }
+      })
+    );
+
+    const filteredDetails = details.filter((item) => item !== null) as Array<{
+      id?: string | null;
+      threadId?: string | null;
+      subject: string;
+      from: string;
+      to: string;
+      date: string;
+      snippet: string;
+    }>;
+
+    let result = `Found ${filteredDetails.length} message(s) for query "${args.query}":\n\n`;
+    filteredDetails.forEach((item, index) => {
+      result += `${index + 1}. **${item.subject}**\n`;
+      result += `   ID: ${item.id || 'Unknown'}\n`;
+      result += `   Thread ID: ${item.threadId || 'Unknown'}\n`;
+      result += `   From: ${item.from}\n`;
+      result += `   To: ${item.to}\n`;
+      result += `   Date: ${item.date}\n`;
+      if (item.snippet) {
+        result += `   Snippet: ${item.snippet}\n`;
+      }
+      result += `\n`;
+    });
+
+    if (failures.length > 0) {
+      result += `Some message details could not be fetched (${failures.length} failures). Try reducing maxResults or retrying.\n`;
+    }
+
+    return result;
+  } catch (error: any) {
+    log.error(`Error searching Gmail: ${error.message || error}`);
+    if (error.code === 403) throw new UserError("Permission denied. Make sure you have granted Gmail access to the application.");
+    throw new UserError(`Failed to search Gmail: ${error.message || 'Unknown error'}`);
+  }
+}
+});
+
+server.addTool({
+name: 'listGmailAttachments',
+description: 'Lists attachments in a Gmail message.',
+parameters: z.object({
+  messageId: z.string().min(1).describe('Gmail message ID.'),
+  includeInline: z.boolean().optional().default(true).describe('Whether to include inline attachments without filenames.'),
+}),
+execute: async (args, { log }) => {
+  const gmail = await getGmailClient();
+  log.info(`Listing Gmail attachments for message ${args.messageId}`);
+
+  try {
+    const messageResponse = await gmail.users.messages.get({
+      userId: 'me',
+      id: args.messageId,
+      format: 'full',
+    });
+
+    const attachments: GmailAttachmentInfo[] = [];
+    collectGmailAttachments(messageResponse.data.payload, attachments);
+
+    const filtered = args.includeInline
+      ? attachments
+      : attachments.filter((item) => item.filename);
+
+    if (filtered.length === 0) {
+      return `No attachments found for message ${args.messageId}.`;
+    }
+
+    let result = `Found ${filtered.length} attachment(s) in message ${args.messageId}:\n\n`;
+    filtered.forEach((item, index) => {
+      result += `${index + 1}. ${item.filename || '(no filename)'}\n`;
+      result += `   Attachment ID: ${item.attachmentId}\n`;
+      result += `   MIME Type: ${item.mimeType}\n`;
+      result += `   Size: ${item.size} bytes\n`;
+      if (item.partId) {
+        result += `   Part ID: ${item.partId}\n`;
+      }
+      result += `\n`;
+    });
+
+    return result;
+  } catch (error: any) {
+    log.error(`Error listing Gmail attachments: ${error.message || error}`);
+    if (error.code === 404) throw new UserError("Message not found. Check the message ID.");
+    if (error.code === 403) throw new UserError("Permission denied. Make sure you have granted Gmail access to the application.");
+    throw new UserError(`Failed to list Gmail attachments: ${error.message || 'Unknown error'}`);
+  }
+}
+});
+
+server.addTool({
+name: 'downloadGmailAttachment',
+description: 'Downloads a Gmail attachment to a local directory.',
+parameters: z.object({
+  messageId: z.string().min(1).describe('Gmail message ID.'),
+  attachmentId: z.string().min(1).describe('Attachment ID from Gmail.'),
+  outputDir: z.string().min(1).optional().default('downloads').describe('Local directory to save the attachment.'),
+  fileName: z.string().min(1).optional().describe('Optional file name to use instead of the original attachment name.'),
+  overwrite: z.boolean().optional().default(false).describe('If true, overwrite an existing file with the same name.'),
+}),
+execute: async (args, { log }) => {
+  const gmail = await getGmailClient();
+  log.info(`Downloading Gmail attachment ${args.attachmentId} from message ${args.messageId}`);
+
+  try {
+    const messageResponse = await gmail.users.messages.get({
+      userId: 'me',
+      id: args.messageId,
+      format: 'full',
+    });
+
+    const attachments: GmailAttachmentInfo[] = [];
+    collectGmailAttachments(messageResponse.data.payload, attachments);
+    const attachmentInfo = attachments.find((item) => item.attachmentId === args.attachmentId);
+
+    const attachmentResponse = await gmail.users.messages.attachments.get({
+      userId: 'me',
+      messageId: args.messageId,
+      id: args.attachmentId,
+    });
+
+    const data = attachmentResponse.data.data;
+    if (!data) {
+      throw new UserError('Attachment data not found for the specified message and attachment ID.');
+    }
+
+    const rawName = args.fileName || attachmentInfo?.filename || `attachment-${args.attachmentId}`;
+    const safeName = sanitizeFilename(path.basename(rawName));
+    const outputDir = args.outputDir;
+
+    await fs.mkdir(outputDir, { recursive: true });
+    const outputPath = path.join(outputDir, safeName);
+
+    try {
+      await fs.access(outputPath);
+      if (!args.overwrite) {
+        throw new UserError(`File already exists at ${outputPath}. Set overwrite=true to replace it.`);
+      }
+    } catch (error: any) {
+      if (error.code !== 'ENOENT') {
+        throw error;
+      }
+    }
+
+    const buffer = decodeGmailBase64(data);
+    await fs.writeFile(outputPath, buffer);
+
+    const sizeInfo = attachmentInfo?.size ? ` (${attachmentInfo.size} bytes)` : '';
+    return `Downloaded attachment to ${outputPath}${sizeInfo}.`;
+  } catch (error: any) {
+    log.error(`Error downloading Gmail attachment: ${error.message || error}`);
+    if (error instanceof UserError) throw error;
+    if (error.code === 404) throw new UserError("Message or attachment not found. Check the IDs.");
+    if (error.code === 403) throw new UserError("Permission denied. Make sure you have granted Gmail access to the application.");
+    throw new UserError(`Failed to download Gmail attachment: ${error.message || 'Unknown error'}`);
+  }
 }
 });
 
