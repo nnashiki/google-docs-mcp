@@ -58,7 +58,7 @@ This comprehensive server uses the Model Context Protocol (MCP) and the `fastmcp
 - **Document Discovery:** Find and list documents with `listGoogleDocs`, `searchGoogleDocs`, `getRecentGoogleDocs`
 - **Document Information:** Get detailed metadata with `getDocumentInfo`
 - **Folder Management:** Create folders (`createFolder`), list contents (`listFolderContents`), get info (`getFolderInfo`)
-- **File Operations:** Move (`moveFile`), copy (`copyFile`), rename (`renameFile`), delete (`deleteFile`)
+- **File Operations:** Upload (`uploadFileToDrive`), move (`moveFile`), copy (`copyFile`), rename (`renameFile`), delete (`deleteFile`)
 - **Document Creation:** Create new docs (`createDocument`) or from templates (`createFromTemplate`)
 
 ### Integration
@@ -281,6 +281,9 @@ When `tabId` is not specified, operations target the first tab (or the legacy do
 - **Add Sheet**: "Add a new sheet named 'Summary' to spreadsheet `YOUR_SPREADSHEET_ID`."
 - **Clear Range**: "Clear the range A1:B10 in spreadsheet `YOUR_SPREADSHEET_ID`."
 - **List Spreadsheets**: "List all my Google Spreadsheets modified in the last 30 days."
+
+**Google Drive:**
+- **Upload File**: "Upload '/path/to/report.pdf' to folder `YOUR_FOLDER_ID` using `uploadFileToDrive`."
 
 Remember to replace:
 - `YOUR_GOOGLE_DOC_ID` with the actual ID from a Google Doc's URL (the long string between `/d/` and `/edit`)

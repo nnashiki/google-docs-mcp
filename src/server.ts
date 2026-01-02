@@ -1845,6 +1845,41 @@ try {
 // --- File Operation Tools ---
 
 server.addTool({
+name: 'uploadFileToDrive',
+description: 'Uploads a local file to Google Drive.',
+parameters: z.object({
+  localFilePath: z.string().min(1).describe('Absolute path to the local file to upload.'),
+  parentFolderId: z.string().optional().describe('ID of the destination folder. If not provided, uploads to Drive root.'),
+  fileName: z.string().min(1).optional().describe('Optional file name to use in Drive. Defaults to the local file name.'),
+  mimeType: z.string().min(1).optional().describe('Optional MIME type. Defaults to a best-guess based on file extension, or application/octet-stream.'),
+}),
+execute: async (args, { log }) => {
+const drive = await getDriveClient();
+log.info(`Uploading file ${args.localFilePath} ${args.parentFolderId ? `to folder ${args.parentFolderId}` : 'to Drive root'}`);
+
+try {
+  const file = await GDocsHelpers.uploadFileToDrive(drive, args.localFilePath, {
+    parentFolderId: args.parentFolderId,
+    fileName: args.fileName,
+    mimeType: args.mimeType
+  });
+
+  let result = `Successfully uploaded file "${file.name}" (ID: ${file.id})`;
+  if (file.webViewLink) {
+    result += `\nLink: ${file.webViewLink}`;
+  }
+  return result;
+} catch (error: any) {
+  log.error(`Error uploading file: ${error.message || error}`);
+  if (error instanceof UserError) throw error;
+  if (error.code === 404) throw new UserError("Destination folder not found. Check the folder ID.");
+  if (error.code === 403) throw new UserError("Permission denied. Make sure you have write access to the destination folder.");
+  throw new UserError(`Failed to upload file: ${error.message || 'Unknown error'}`);
+}
+}
+});
+
+server.addTool({
 name: 'moveFile',
 description: 'Moves a file or folder to a different location in Google Drive.',
 parameters: z.object({

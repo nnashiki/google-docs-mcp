@@ -1,5 +1,5 @@
 // src/googleDocsApiHelpers.ts
-import { google, docs_v1 } from 'googleapis';
+import { google, docs_v1, drive_v3 } from 'googleapis';
 import { OAuth2Client } from 'google-auth-library';
 import { UserError } from 'fastmcp';
 import { TextStyleArgs, ParagraphStyleArgs, hexToRgbColor, NotImplementedError } from './types.js';
@@ -596,6 +596,83 @@ export async function uploadImageToDrive(
     }
 
     return webContentLink;
+}
+
+/**
+ * Uploads a local file to Google Drive
+ * @param drive - Google Drive API client
+ * @param localFilePath - Path to the local file
+ * @param options - Optional upload settings
+ * @returns Promise with the uploaded file metadata
+ */
+export async function uploadFileToDrive(
+    drive: drive_v3.Drive,
+    localFilePath: string,
+    options: {
+        parentFolderId?: string;
+        fileName?: string;
+        mimeType?: string;
+    } = {}
+): Promise<drive_v3.Schema$File> {
+    const fs = await import('fs');
+    const path = await import('path');
+
+    if (!fs.existsSync(localFilePath)) {
+        throw new UserError(`File not found: ${localFilePath}`);
+    }
+
+    const stats = fs.statSync(localFilePath);
+    if (!stats.isFile()) {
+        throw new UserError(`Path is not a file: ${localFilePath}`);
+    }
+
+    const safeFileName = options.fileName?.trim();
+    const fileName = safeFileName && safeFileName.length > 0 ? safeFileName : path.basename(localFilePath);
+    const extSource = options.fileName && path.extname(options.fileName) ? options.fileName : localFilePath;
+    const ext = path.extname(extSource).toLowerCase();
+    const mimeTypeMap: { [key: string]: string } = {
+        '.pdf': 'application/pdf',
+        '.txt': 'text/plain',
+        '.csv': 'text/csv',
+        '.tsv': 'text/tab-separated-values',
+        '.json': 'application/json',
+        '.md': 'text/markdown',
+        '.zip': 'application/zip',
+        '.gz': 'application/gzip',
+        '.tar': 'application/x-tar',
+        '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+    };
+
+    const mimeType = options.mimeType || mimeTypeMap[ext] || 'application/octet-stream';
+
+    const fileMetadata: drive_v3.Schema$File = {
+        name: fileName,
+        mimeType: mimeType
+    };
+
+    if (options.parentFolderId) {
+        fileMetadata.parents = [options.parentFolderId];
+    }
+
+    const media = {
+        mimeType: mimeType,
+        body: fs.createReadStream(localFilePath)
+    };
+
+    const uploadResponse = await drive.files.create({
+        requestBody: fileMetadata,
+        media: media,
+        fields: 'id,name,mimeType,webViewLink,parents'
+    });
+
+    const file = uploadResponse.data;
+    if (!file.id) {
+        throw new Error('Failed to upload file to Drive - no file ID returned');
+    }
+
+    return file;
 }
 
 // --- Tab Management Helpers ---
